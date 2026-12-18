@@ -35,6 +35,13 @@ describe("mapeamento dos campos da entrada automática", () => {
     expect(webhookFieldMapSchema.safeParse(mapa).success).toBe(true);
   });
 
+  it("mantém a chave que a tela não mostra, porque o PATCH grava o mapa inteiro", () => {
+    expect(montarFieldMap({ chave_futura: ["x"], consent: ["velho"] }, { ...VAZIO, campos: { ...VAZIO.campos, consent: "novo" } })).toEqual({
+      chave_futura: ["x"],
+      consent: ["novo"],
+    });
+  });
+
   it("tirar o campo de autorização e a versão deixa o mapa sem consentimento", () => {
     expect(montarFieldMap({ consent: ["sms_consent"], consent_text_version: "v1" }, VAZIO)).toEqual({});
   });
