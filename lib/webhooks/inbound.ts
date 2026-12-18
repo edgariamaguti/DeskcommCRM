@@ -17,9 +17,13 @@ export interface FieldMap {
   name?: string[];
   phone?: string[];
   email?: string[];
+  /** Os campos que trazem a resposta de autorização (issue #6607). Sem lista padrão. */
+  consent?: string[];
+  /** Qual texto de autorização a pessoa leu; vai em `consent.marketing.version`. */
+  consent_text_version?: string | null;
 }
 
-const DEFAULT_FIELD_MAP: Required<FieldMap> = {
+const DEFAULT_FIELD_MAP: Required<Pick<FieldMap, "name" | "phone" | "email">> = {
   name: ["name", "nome", "full_name", "fullname"],
   phone: ["phone", "telefone", "whatsapp", "celular", "phone_number", "tel"],
   email: ["email", "e-mail", "mail"],
@@ -164,11 +168,60 @@ function firstMatch(payload: Record<string, unknown>, aliases: string[]): { key:
   return null;
 }
 
+const RESPOSTAS_AFIRMATIVAS = new Set(["true", "1", "yes", "y", "sim", "s", "on", "checked", "aceito", "autorizo", "agree", "i agree"]);
+const RESPOSTAS_NEGATIVAS = new Set(["false", "0", "no", "n", "não", "nao", "off", "unchecked"]);
+
+/** A resposta de autorização de UM envio, lida pelo campo que a entrada escolheu. */
+export interface ConsentimentoDoEnvio {
+  granted: boolean;
+  /** A chave do envio de onde a resposta saiu, como veio. */
+  campo: string;
+  /** O valor como chegou, para a atividade de recusa mostrar o que a pessoa respondeu. */
+  rawAnswer: string;
+}
+
+function textoDaResposta(valor: unknown): string | null {
+  if (typeof valor === "boolean") return valor ? "true" : "false";
+  if (typeof valor === "number") return String(valor);
+  if (typeof valor === "string") return valor.trim() || null;
+  // Caixa de seleção que o formulário manda como lista de um item (`["on"]`).
+  if (Array.isArray(valor) && valor.length === 1) return textoDaResposta(valor[0]);
+  return null;
+}
+
+/**
+ * O que ESTE envio afirma sobre autorização (issue #6607), ou `null`.
+ *
+ * Só lê os campos de `fieldMap.consent`: sem eles, nenhuma entrada passa a
+ * gravar consentimento, e o comportamento de antes fica intacto. Campo ausente,
+ * vazio ou com valor que não é claramente "sim" nem "não" também devolve `null`:
+ * silêncio nunca vira concessão, e uma resposta que não se entende não vira
+ * recusa carimbada, como no `detectedVia: "not_found"` do Respondi.
+ */
+export function lerConsentimentoDoEnvio(
+  payload: Record<string, unknown>,
+  fieldMap: FieldMap,
+): ConsentimentoDoEnvio | null {
+  const campos = fieldMap.consent ?? [];
+  if (campos.length === 0) return null;
+  const lowered = new Map(Object.keys(payload).map((k) => [k.toLowerCase(), k]));
+  for (const campo of campos) {
+    const chave = lowered.get(campo.trim().toLowerCase());
+    if (chave === undefined) continue;
+    const texto = textoDaResposta(payload[chave]);
+    if (texto === null) continue;
+    const normalizado = texto.toLowerCase();
+    if (RESPOSTAS_AFIRMATIVAS.has(normalizado)) return { granted: true, campo: chave, rawAnswer: texto };
+    if (RESPOSTAS_NEGATIVAS.has(normalizado)) return { granted: false, campo: chave, rawAnswer: texto };
+  }
+  return null;
+}
+
 export function mapInboundPayload(
   payload: Record<string, unknown>,
   fieldMap: FieldMap = {},
 ): MappedLead {
-  const map: Required<FieldMap> = {
+  const map: Required<Pick<FieldMap, "name" | "phone" | "email">> = {
     name: [...(fieldMap.name ?? []), ...DEFAULT_FIELD_MAP.name],
     phone: [...(fieldMap.phone ?? []), ...DEFAULT_FIELD_MAP.phone],
     email: [...(fieldMap.email ?? []), ...DEFAULT_FIELD_MAP.email],

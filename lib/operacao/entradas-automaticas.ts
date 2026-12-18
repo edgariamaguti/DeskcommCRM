@@ -24,6 +24,7 @@ import { ApiError } from "@/lib/api/types";
 import type { Actor } from "@/lib/api/handlers/types";
 import { audit } from "@/lib/audit";
 import { autoriaDaMudanca } from "@/lib/operacao/autoria";
+import type { WebhookFieldMap } from "@/lib/schemas/webhooks";
 import type { WebhookFormField } from "@/lib/webhooks/formulario";
 
 type SB = SupabaseClient;
@@ -203,7 +204,7 @@ export interface NovaEntradaAutomatica {
   default_pipeline_id: string;
   default_stage_id: string;
   redirect_to?: string | null;
-  field_map?: Record<string, string[]>;
+  field_map?: WebhookFieldMap;
   form_fields?: WebhookFormField[];
   /** Já CIFRADO pelo chamador. A operação nunca vê plaintext de segredo. */
   secret_encrypted?: string | null;

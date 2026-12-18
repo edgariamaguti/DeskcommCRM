@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mapInboundPayload, normalizePhoneBR, verifyInboundSignature } from "@/lib/webhooks/inbound";
+import { lerConsentimentoDoEnvio, mapInboundPayload, normalizePhoneBR, verifyInboundSignature } from "@/lib/webhooks/inbound";
 import { createHmac } from "node:crypto";
 
 describe("normalizePhoneBR", () => {
@@ -78,4 +78,32 @@ describe("verifyInboundSignature", () => {
   it("header ausente", () => expect(verifyInboundSignature(body, null, secret)).toBe(false));
   it("header com tamanho diferente não lança (timingSafeEqual exige mesmo length)", () =>
     expect(verifyInboundSignature(body, "abc", secret)).toBe(false));
+});
+
+describe("lerConsentimentoDoEnvio (issue #6607)", () => {
+  const MAPA = { consent: ["sms_consent", "autorizo"] };
+
+  it("sem `field_map.consent` não lê nada, nem um campo chamado `consent`", () => {
+    expect(lerConsentimentoDoEnvio({ consent: true, nome: "Ana" }, {})).toBeNull();
+  });
+
+  it.each([true, "true", "TRUE", "1", 1, "yes", "Sim", "on", "checked", ["on"]])("%s é concessão", (valor) => {
+    expect(lerConsentimentoDoEnvio({ sms_consent: valor }, MAPA)).toMatchObject({ granted: true, campo: "sms_consent" });
+  });
+
+  it.each([false, "false", "0", 0, "no", "Não", "nao", "off"])("%s é recusa", (valor) => {
+    expect(lerConsentimentoDoEnvio({ sms_consent: valor }, MAPA)).toMatchObject({ granted: false });
+  });
+
+  it.each(["", "   ", "talvez", null, ["on", "off"], { valor: true }])("%s não afirma nada", (valor) => {
+    expect(lerConsentimentoDoEnvio({ sms_consent: valor }, MAPA)).toBeNull();
+  });
+
+  it("acha o campo sem diferenciar maiúsculas e tenta o próximo da lista", () => {
+    expect(lerConsentimentoDoEnvio({ AUTORIZO: "sim" }, MAPA)).toEqual({ granted: true, campo: "AUTORIZO", rawAnswer: "sim" });
+  });
+
+  it("o campo de autorização continua indo para os campos do lead", () => {
+    expect(mapInboundPayload({ nome: "Ana", sms_consent: "yes" }, MAPA).custom_fields).toEqual({ sms_consent: "yes" });
+  });
 });

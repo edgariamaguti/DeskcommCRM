@@ -25,7 +25,13 @@ import {
 } from "@/lib/leads/atribuicao-de-anuncio";
 import { classificarLeadInicial, type ResultadoClassificacaoInicial } from "@/lib/leads/classificacao-inicial";
 import type { CreateLeadInput } from "@/lib/schemas";
-import { mapInboundPayload, extrairAtribuicaoDoInbound, verifyInboundSignature, type FieldMap } from "@/lib/webhooks/inbound";
+import {
+  mapInboundPayload,
+  extrairAtribuicaoDoInbound,
+  lerConsentimentoDoEnvio,
+  verifyInboundSignature,
+  type FieldMap,
+} from "@/lib/webhooks/inbound";
 import { HEADER_ASSINATURA_DE_ENTRADA } from "@/lib/webhooks/assinatura";
 import { encontrarContatoPorTelefoneComNome } from "@/lib/channels/contato-por-telefone";
 import {
@@ -480,6 +486,14 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
     elementorMapped ??
     hotmartMapped ??
     mapInboundPayload(externalId ? payloadForMapping : payload, fieldMap);
+  // A resposta de autorização do formulário genérico (issue #6607). Só o envio
+  // plano: os mapeadores dedicados (Respondi, RD Station, Elementor, Hotmart)
+  // têm forma própria, e o Respondi já tem a leitura dele. Sem
+  // `field_map.consent` na entrada, é `null` e nada muda.
+  const consentimentoDoFormulario =
+    respondiMapped === null && rdStationMapped === null && elementorMapped === null && hotmartMapped === null
+      ? lerConsentimentoDoEnvio(payload, fieldMap)
+      : null;
   if (!mapped.phone) {
     const rawPhone = findRawPhoneIfUnnormalized(payload, fieldMap);
     if (rawPhone) mapped.source_metadata.raw_phone = rawPhone;
@@ -905,12 +919,24 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
    * ou no que um envio anterior gravou).
    */
   const consentDoEnvio = (() => {
-    if (!respondiMapped) return null;
-    if (respondiMapped.consent.detectedVia === "not_found") return null;
-    const formId = respondiMapped.custom_fields.respondi_form_id ?? null;
-    return respondiMapped.consent.granted
-      ? buildContactConsentGrant(formId)
-      : buildContactConsentDenial(formId);
+    if (respondiMapped) {
+      if (respondiMapped.consent.detectedVia === "not_found") return null;
+      const formId = respondiMapped.custom_fields.respondi_form_id ?? null;
+      return respondiMapped.consent.granted
+        ? buildContactConsentGrant(formId)
+        : buildContactConsentDenial(formId);
+    }
+    // O formulário genérico (issue #6607): a fonte é a ENTRADA, para quem audita
+    // saber por qual formulário a pessoa autorizou, e a versão é o texto que a
+    // entrada declarou. Mesmo carimbo e mesma recusa do Respondi.
+    if (consentimentoDoFormulario) {
+      const fonte = `webhook:${source.id}`;
+      const versao = fieldMap.consent_text_version ?? null;
+      return consentimentoDoFormulario.granted
+        ? buildContactConsentGrant(versao, fonte)
+        : buildContactConsentDenial(versao, fonte);
+    }
+    return null;
   })();
 
   let contactId: string | undefined;
@@ -1572,7 +1598,22 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
   // timeline pra veto/handoff): registrada aqui pra quem olha o dossiê saber
   // POR QUE nenhuma automação de 1º toque disparou pra este lead — nunca pra
   // autorizar contato, só pra deixar a recusa visível.
-  if (respondiMapped && !respondiMapped.consent.granted) {
+  const recusaDoEnvio = respondiMapped
+    ? respondiMapped.consent.granted
+      ? null
+      : {
+          reason: "Respondente não concedeu consentimento de contato no formulário Respondi.",
+          detectedVia: respondiMapped.consent.detectedVia,
+          rawAnswer: respondiMapped.consent.rawAnswer,
+        }
+    : consentimentoDoFormulario && !consentimentoDoFormulario.granted
+      ? {
+          reason: `Quem preencheu o formulário não autorizou o contato (campo "${consentimentoDoFormulario.campo}").`,
+          detectedVia: "field_map",
+          rawAnswer: consentimentoDoFormulario.rawAnswer,
+        }
+      : null;
+  if (recusaDoEnvio) {
     const atividade = await emitLeadActivity(admin, {
       organizationId: source.organization_id,
       leadId: String(lead.id),
@@ -1581,11 +1622,11 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
       sourceModule: "webhook",
       sourceId: source.id,
       actor: { type: "webhook_source", id: source.id },
-      reason: "Respondente não concedeu consentimento de contato no formulário Respondi.",
+      reason: recusaDoEnvio.reason,
       payload: {
         webhook_source_id: source.id,
-        detected_via: respondiMapped.consent.detectedVia,
-        raw_answer: respondiMapped.consent.rawAnswer,
+        detected_via: recusaDoEnvio.detectedVia,
+        raw_answer: recusaDoEnvio.rawAnswer,
       },
     });
     if (!atividade.ok) {

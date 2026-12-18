@@ -520,3 +520,28 @@ describe("create_task: anexar_a_pendente sobrevive ao salvar a regra (#5357)", (
     expect(regra({ anexar_a_pendente: "sim" }).success).toBe(false);
   });
 });
+
+describe("field_map.consent da entrada automática (issue #6607)", () => {
+  const base = {
+    name: "Formulário do site",
+    default_pipeline_id: "11111111-1111-4111-8111-111111111111",
+    default_stage_id: "22222222-2222-4222-8222-222222222222",
+  };
+
+  it("aceita os campos de autorização e a versão do texto", () => {
+    const r = createWebhookSourceSchema.safeParse({
+      ...base,
+      field_map: { consent: ["sms_consent"], consent_text_version: "site-2026-12" },
+    });
+    expect(r.success).toBe(true);
+  });
+
+  it("recusa versão longa demais e nome de campo vazio", () => {
+    expect(createWebhookSourceSchema.safeParse({ ...base, field_map: { consent_text_version: "x".repeat(61) } }).success).toBe(false);
+    expect(createWebhookSourceSchema.safeParse({ ...base, field_map: { consent: ["  "] } }).success).toBe(false);
+  });
+
+  it("a entrada sem consentimento continua válida como antes", () => {
+    expect(updateWebhookSourceSchema.safeParse({ field_map: { name: ["full_name"] } }).success).toBe(true);
+  });
+});

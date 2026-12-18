@@ -1038,18 +1038,30 @@ export const aiDecideSchema = z.object({
 
 export const actionSchema = z.discriminatedUnion("type", [...acoesFixas, aiDecideSchema]);
 
+/**
+ * O mapa de campos de uma entrada automática: quais chaves do envio trazem nome,
+ * telefone, e-mail e, desde a issue #6607, a resposta de AUTORIZAÇÃO.
+ *
+ * `consent` não tem lista padrão, ao contrário dos outros três: só vale o campo
+ * que alguém escolheu. Adivinhar pelo nome (`consent`, `autorizo`) transformaria
+ * um campo parecido em concessão, que é o erro que `buildContactConsentDenial`
+ * existe para evitar. `consent_text_version` diz qual texto de autorização a
+ * pessoa leu (ex.: `site-2026-12`) e vai em `consent.marketing.version`.
+ */
+export const webhookFieldMapSchema = z.object({
+  name: z.array(z.string()).optional(),
+  phone: z.array(z.string()).optional(),
+  email: z.array(z.string()).optional(),
+  consent: z.array(z.string().trim().min(1).max(120)).max(10).optional(),
+  consent_text_version: z.string().trim().min(1).max(60).nullish(),
+});
+
 export const createWebhookSourceSchema = z.object({
   name: z.string().min(1).max(120),
   default_pipeline_id: z.string().uuid(),
   default_stage_id: z.string().uuid(),
   redirect_to: z.string().url().max(2000).nullish(),
-  field_map: z
-    .object({
-      name: z.array(z.string()).optional(),
-      phone: z.array(z.string()).optional(),
-      email: z.array(z.string()).optional(),
-    })
-    .optional(),
+  field_map: webhookFieldMapSchema.optional(),
   form_fields: webhookFormFieldsSchema.optional(),
   secret: z.string().min(16).max(200).nullish(),
 });
@@ -1343,6 +1355,7 @@ export const updateAutomationRuleSchema = z
   // (só gatilho ou só ações) é conferido com o par MESCLADO na rota.
   .superRefine(recusarRespostaPrivadaForaDoComentario);
 
+export type WebhookFieldMap = z.infer<typeof webhookFieldMapSchema>;
 export type CreateWebhookSourceInput = z.infer<typeof createWebhookSourceSchema>;
 export type UpdateWebhookSourceInput = z.infer<typeof updateWebhookSourceSchema>;
 export type CreateAutomationRuleInput = z.infer<typeof createAutomationRuleSchema>;

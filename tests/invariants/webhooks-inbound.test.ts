@@ -1564,3 +1564,81 @@ describe("POST /api/v1/webhooks/in/[token] — Elementor Pro (fields[id][value])
     expect(cf).not.toHaveProperty("__is_ajax");
   });
 });
+
+describe("POST /api/v1/webhooks/in/[token] — consentimento do formulário genérico (issue #6607)", () => {
+  // Entrada com `field_map.consent` escolhido e a versão do texto declarada.
+  const SOURCE_CONSENT = "dddddddd-5555-4000-8000-000000000060";
+  const TOKEN_CONSENT = "wh-in-consent-field-map-token-6607";
+
+  type ConsentDoContato = {
+    marketing: { granted_at: string | null; declined_at?: string | null; source: string | null; version: string | null };
+  };
+  const consentDoLead = (leadId: string): ConsentDoContato => {
+    const contactId = rows(`select contact_id from public.crm_leads where id = '${leadId}'`)[0]!.contact_id as string;
+    return rows(`select consent from public.contacts where id = '${contactId}'`)[0]!.consent as ConsentDoContato;
+  };
+  const enviar = async (token: string, body: Record<string, unknown>): Promise<string> => {
+    const res = await POST(jsonReq(token, body), reqCtx(token));
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { data: { lead_id: string } }).data.lead_id;
+  };
+
+  beforeAll(() => {
+    sql(`
+      insert into public.webhook_sources
+        (id, organization_id, name, path_token, default_pipeline_id, default_stage_id, field_map)
+        values ('${SOURCE_CONSENT}', '${GOV_ORG}', 'Formulário com autorização', '${TOKEN_CONSENT}', '${GOV_PIPELINE}', '${GOV_STAGE}',
+                '{"consent":["sms_consent"],"consent_text_version":"site-2026-12"}'::jsonb)
+        on conflict do nothing;
+    `);
+  });
+
+  it("caixa marcada: a concessão fica carimbada no contato, com a entrada como fonte e a versão do texto", async () => {
+    const leadId = await enviar(TOKEN_CONSENT, { nome: "Paula", telefone: "15988776601", sms_consent: true });
+    const consent = consentDoLead(leadId);
+    expect(consent.marketing.granted_at).not.toBeNull();
+    expect(consent.marketing.declined_at ?? null).toBeNull();
+    expect(consent.marketing.source).toBe(`webhook:${SOURCE_CONSENT}`);
+    expect(consent.marketing.version).toBe("site-2026-12");
+  });
+
+  it("resposta negativa: a recusa fica carimbada e vira atividade na timeline", async () => {
+    const leadId = await enviar(TOKEN_CONSENT, { nome: "Rita", telefone: "15988776602", sms_consent: "no" });
+    const consent = consentDoLead(leadId);
+    expect(consent.marketing.granted_at).toBeNull();
+    expect(consent.marketing.declined_at).toBeTruthy();
+    expect(consent.marketing.source).toBe(`webhook:${SOURCE_CONSENT}`);
+    const atividades = rows(
+      `select payload from public.crm_lead_activities where lead_id = '${leadId}' and type = 'consent_declined'`,
+    );
+    expect(atividades.length).toBe(1);
+    expect((atividades[0]!.payload as Record<string, unknown>).detected_via).toBe("field_map");
+  });
+
+  it("campo ausente: nada é carimbado (ninguém respondeu ≠ disse não)", async () => {
+    const leadId = await enviar(TOKEN_CONSENT, { nome: "Lia", telefone: "15988776603" });
+    const consent = consentDoLead(leadId);
+    expect(consent.marketing.granted_at).toBeNull();
+    expect(consent.marketing.declined_at ?? null).toBeNull();
+    expect(
+      rows(`select 1 from public.crm_lead_activities where lead_id = '${leadId}' and type = 'consent_declined'`).length,
+    ).toBe(0);
+  });
+
+  it("quem já era contato e agora recusa também fica carimbado", async () => {
+    const telefone = "15988776604";
+    const primeiro = await enviar(TOKEN_CONSENT, { nome: "Bia", telefone, sms_consent: "yes" });
+    expect(consentDoLead(primeiro).marketing.granted_at).not.toBeNull();
+    const segundo = await enviar(TOKEN_CONSENT, { nome: "Bia", telefone, sms_consent: "false" });
+    const depois = consentDoLead(segundo);
+    expect(depois.marketing.declined_at).toBeTruthy();
+    expect(depois.marketing.granted_at).toBeNull();
+  });
+
+  it("CONTROLE: entrada sem `field_map.consent` ignora um campo chamado `consent`, como antes", async () => {
+    const leadId = await enviar(TOKEN_JSON, { nome: "Nina", telefone: "15988776605", consent: true });
+    const consent = consentDoLead(leadId);
+    expect(consent.marketing.granted_at).toBeNull();
+    expect(consent.marketing.declined_at ?? null).toBeNull();
+  });
+});
