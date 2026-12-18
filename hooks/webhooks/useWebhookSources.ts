@@ -4,6 +4,7 @@ import { apiClient } from "@/lib/api/client";
 import { showApiError } from "@/components/feedback/ApiErrorToast";
 import type { Pipeline, Stage } from "@/lib/kanban/types";
 import type { WebhookFormField } from "@/lib/webhooks/formulario";
+import type { WebhookFieldMap } from "@/lib/schemas/webhooks";
 
 export interface WebhookSourceRow {
   id: string;
@@ -108,6 +109,8 @@ export function useUpdateWebhookSource() {
       reuse_open_lead_on_capture?: boolean;
       secret?: string | null;
       form_fields?: WebhookFormField[];
+      /** O mapeamento dos campos (#6607). Grava o objeto inteiro: mande o mapa todo, não só o que mudou. */
+      field_map?: WebhookFieldMap;
       /** Formulário da Meta (#3768). O token vai de ida e nunca volta, como `secret`. */
       meta_page_id?: string | null;
       meta_page_token?: string | null;
