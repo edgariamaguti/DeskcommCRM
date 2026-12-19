@@ -70,6 +70,10 @@ export const AUDIT_ACTIONS = [
   "nuvemshop.oauth_failed",
   "nuvemshop.webhook_received",
   "nuvemshop.webhook_invalid_signature",
+  "yampi.connected",
+  "yampi.disconnected",
+  "yampi.webhook_received",
+  "yampi.webhook_invalid_signature",
   "lead.created",
   "lead.updated",
   "lead.deleted",
@@ -403,6 +407,10 @@ export const AUDIT_ACTIONS = [
   // Reescreve a URL da assinatura de webhook do canal social pela origem atual
   // (#2863): não arquiva a linha nem cria canal — só reconcilia o endereço.
   "channel.social_webhook_ressincronizado",
+  // Lê os comentários de um vídeo do canal de comentários do YouTube (#5756)
+  // e os grava como conversas na Inbox. A ação é sob demanda e auditada por
+  // conta, vídeo e quantas conversas novas entraram; nada de texto de comentário.
+  "channel.social_comments_read",
   "channel.ai_access_updated",
   // A lista de textos do aparelho que NÃO contam como "uma pessoa assumiu" (por canal).
   "channel.device_messages_ignored_updated",
@@ -654,6 +662,13 @@ export const AUDIT_ACTIONS = [
   "system.update_requested",
   "system.update_finished",
   "system.update_window_missed",
+  // O dono agenda a atualização para uma data e hora, troca o horário ou cancela;
+  // o agendamento pendente some quando alguém atualiza na hora (`update_now`) ou
+  // quando a regra de elegibilidade o torna impossível (`customized`,
+  // `already_installed`). O despacho em si audita `system.update_requested`.
+  "system.update_scheduled",
+  "system.update_schedule_cancelled",
+  "system.update_schedule_dismissed",
   // IA 360 · wave 2 — o retorno agendado deixou de ser exclusividade do motor e
   // virou capacidade configurável. `followup_enrollment.*` é o motor de FLUXOS;
   // estas duas são a PROMESSA avulsa (cron_jobs), que é outra coisa e precisava
