@@ -30,6 +30,27 @@ export function camposDaCaptacao(
 }
 
 /**
+ * A recusa de contato NESTE envio barra a concessão de IA (#6607), venha ela
+ * do Respondi ou do `field_map.consent` da entrada genérica: é a mesma régua
+ * que já impede o Respondi de autorizar o contato sem a opção ligada.
+ *
+ * O banco também não concede a quem tem `consent.marketing.declined_at`, mas
+ * só se a regravação do consentimento tiver pegado — e a rota segue a captação
+ * quando ela falha. Esta checagem não depende disso.
+ *
+ * Com recusa, a chamada só acontece quando o envio traz `ai_service_consent:
+ * false`: aí ela REVOGA (registro, trava para humano) e não pode conceder, que
+ * a concessão exige `true`.
+ */
+export function captacaoPodeChamarAutorizacao(
+  recusouContatoNoEnvio: boolean,
+  payload: Record<string, unknown>,
+): boolean {
+  if (!recusouContatoNoEnvio) return true;
+  return camposDeAutorizacaoDoFormulario(payload).ai_service_consent === false;
+}
+
+/**
  * A decisão e a escrita são atômicas no banco; falha deixa a captação para humano.
  * A validade vai do servidor para o banco: a renovação de uma autorização vencida
  * usa a MESMA régua do gate (`AI_ALLOWLIST_TTL_DAYS`).

@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { limitarCampos } from "@/lib/webhooks/captacao";
 import { ttlDaAutorizacaoMs } from "./gate";
-import { autorizarCaptacaoParaIA, camposDaCaptacao, camposDeAutorizacaoDoFormulario } from "./formulario";
+import {
+  autorizarCaptacaoParaIA,
+  camposDaCaptacao,
+  camposDeAutorizacaoDoFormulario,
+  captacaoPodeChamarAutorizacao,
+} from "./formulario";
 const input = {
   organizationId: "org",
   sourceId: "source",
@@ -87,5 +92,22 @@ describe("form authorization adapter", () => {
   it("keeps the lead available for human care on database failure", async () => {
     const rpc = vi.fn().mockRejectedValue(new Error("database unavailable"));
     expect(await autorizarCaptacaoParaIA({ rpc } as unknown as SupabaseClient, input)).toBe(false);
+  });
+});
+
+// #6607: a recusa de contato do envio (Respondi ou `field_map.consent` da
+// entrada genérica) barra a concessão; a revogação continua passando.
+describe("recusa de contato no envio e a autorização de IA", () => {
+  const pedeIA = { ai_service_consent: true, submission_status: "completed", ai_service_consent_version: "v1" };
+  it("recusa no envio: não chama a autorização, mesmo com ai_service_consent=true", () => {
+    expect(captacaoPodeChamarAutorizacao(true, pedeIA)).toBe(false);
+    expect(captacaoPodeChamarAutorizacao(true, {})).toBe(false);
+  });
+  it("recusa no envio com ai_service_consent=false: chama, porque a chamada só revoga", () => {
+    expect(captacaoPodeChamarAutorizacao(true, { ...pedeIA, ai_service_consent: false })).toBe(true);
+  });
+  it("concessão ou campo ausente: chama como antes", () => {
+    expect(captacaoPodeChamarAutorizacao(false, pedeIA)).toBe(true);
+    expect(captacaoPodeChamarAutorizacao(false, {})).toBe(true);
   });
 });

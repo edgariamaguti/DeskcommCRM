@@ -227,6 +227,22 @@ function fakeAdminClient(): SupabaseClient {
             return { data: null, error: { message: (err as Error).message } };
           }
         }
+        // #6607: a autorização de IA da captação roda a função de verdade.
+        if (name === "fn_authorize_ai_form_capture") {
+          const a = params as Record<string, unknown>;
+          try {
+            const out = sql(
+              `select public.fn_authorize_ai_form_capture(${sqlString(String(a.p_organization_id))}::uuid, ${sqlString(
+                String(a.p_source_id),
+              )}::uuid, ${sqlString(String(a.p_lead_id))}::uuid, ${sqlString(String(a.p_contact_id))}::uuid, ${sqlString(
+                String(a.p_request_id),
+              )}::uuid, ${Number(a.p_ttl_ms)}::bigint);`,
+            ).trim();
+            return { data: out === "t", error: null };
+          } catch (err) {
+            return { data: null, error: { message: (err as Error).message } };
+          }
+        }
         if (name !== "emit_event") {
           throw new Error(`fakeAdminClient: unsupported rpc ${name}`);
         }
@@ -1640,5 +1656,126 @@ describe("POST /api/v1/webhooks/in/[token] — consentimento do formulário gen�
     const consent = consentDoLead(leadId);
     expect(consent.marketing.granted_at).toBeNull();
     expect(consent.marketing.declined_at ?? null).toBeNull();
+  });
+});
+
+describe("POST /api/v1/webhooks/in/[token] — a recusa do formulário barra a autorização de IA (issue #6607)", () => {
+  // Fontes com assinatura e `authorize_ai_on_capture` ligado: a genérica com
+  // `field_map.consent`, e a do Respondi.
+  const SOURCE_GEN_IA = "dddddddd-5555-4000-8000-000000000061";
+  const TOKEN_GEN_IA = "wh-in-consent-ia-generico-6607";
+  const SOURCE_RESP_IA = "dddddddd-5555-4000-8000-000000000062";
+  const TOKEN_RESP_IA = "wh-in-consent-ia-respondi-6607";
+  const PEDE_IA = { ai_service_consent: true, submission_status: "completed", ai_service_consent_version: "ia-v1" };
+
+  const enviarAssinado = async (token: string, body: Record<string, unknown>) => {
+    const rawBody = JSON.stringify(body);
+    const res = await POST(
+      new NextRequest(`http://localhost/api/v1/webhooks/in/${token}`, {
+        method: "POST",
+        body: rawBody,
+        headers: {
+          "content-type": "application/json",
+          "x-deskcomm-signature": createHmac("sha256", SECRET).update(rawBody).digest("hex"),
+        },
+      }),
+      reqCtx(token),
+    );
+    expect(res.status).toBe(200);
+    const leadId = ((await res.json()) as { data: { lead_id: string } }).data.lead_id;
+    return rows(`select contact_id from public.crm_leads where id = '${leadId}'`)[0]!.contact_id as string;
+  };
+  const autorizadoParaIA = (contactId: string) =>
+    rows(`select ai_authorized_at from public.contacts where id = '${contactId}'`)[0]!.ai_authorized_at !== null;
+
+  beforeAll(() => {
+    sql(`
+      select set_config('app.nuvemshop_oauth_key', 'test-guc-key-0123456789abcdef0123456789abcdef', false);
+      insert into public.webhook_sources
+        (id, organization_id, name, path_token, default_pipeline_id, default_stage_id, secret_encrypted, authorize_ai_on_capture, field_map)
+        values ('${SOURCE_GEN_IA}', '${GOV_ORG}', 'Formulário com IA', '${TOKEN_GEN_IA}', '${GOV_PIPELINE}', '${GOV_STAGE}',
+                public.fn_encrypt_oauth('${SECRET}'), true, '{"consent":["sms_consent"],"consent_text_version":"site-2026-12"}'::jsonb)
+        on conflict do nothing;
+      insert into public.webhook_sources
+        (id, organization_id, name, path_token, default_pipeline_id, default_stage_id, secret_encrypted, authorize_ai_on_capture)
+        values ('${SOURCE_RESP_IA}', '${GOV_ORG}', 'Respondi com IA', '${TOKEN_RESP_IA}', '${GOV_PIPELINE}', '${GOV_STAGE}',
+                public.fn_encrypt_oauth('${SECRET}'), true)
+        on conflict do nothing;
+    `);
+  });
+
+  it("genérico com recusa: a IA não é autorizada, mesmo com ai_service_consent=true", async () => {
+    const contato = await enviarAssinado(TOKEN_GEN_IA, {
+      nome: "Teo", telefone: "15988776611", sms_consent: "no", external_id: "gen-ia-6607-a", ...PEDE_IA,
+    });
+    expect(autorizadoParaIA(contato)).toBe(false);
+  });
+
+  it("CONTROLE: genérico com concessão autoriza como hoje", async () => {
+    const contato = await enviarAssinado(TOKEN_GEN_IA, {
+      nome: "Ugo", telefone: "15988776612", sms_consent: "yes", external_id: "gen-ia-6607-b", ...PEDE_IA,
+    });
+    expect(autorizadoParaIA(contato)).toBe(true);
+  });
+
+  it("CONTROLE: genérico sem o campo autoriza como hoje (ninguém perguntou ≠ disse não)", async () => {
+    const contato = await enviarAssinado(TOKEN_GEN_IA, {
+      nome: "Vera", telefone: "15988776613", external_id: "gen-ia-6607-c", ...PEDE_IA,
+    });
+    expect(autorizadoParaIA(contato)).toBe(true);
+  });
+
+  it("⭐ genérico com recusa em contato que já existia, e a regravação do consentimento falha: a IA continua barrada", async () => {
+    // A rota segue a captação quando a regravação do consentimento falha. Sem a
+    // checagem da recusa na rota, o banco não tem `declined_at` para ler e concede.
+    const telefone = "15988776614";
+    const contato = await enviarAssinado(TOKEN_GEN_IA, { nome: "Zeca", telefone, external_id: "gen-ia-6607-d0" });
+    sql(`update public.contacts set ai_authorized_at = null, ai_authorized_reason = null where id = '${contato}'`);
+    sql(`
+      create or replace function public.t6607_consent_nao_grava() returns trigger language plpgsql as $f$
+      begin raise exception 'consentimento indisponível (teste #6607)'; end $f$;
+      create trigger t6607_consent_nao_grava before update of consent on public.contacts
+        for each row when (new.id = '${contato}') execute function public.t6607_consent_nao_grava();
+    `);
+    try {
+      const mesmo = await enviarAssinado(TOKEN_GEN_IA, {
+        nome: "Zeca", telefone, sms_consent: "no", external_id: "gen-ia-6607-d1", ...PEDE_IA,
+      });
+      expect(mesmo).toBe(contato);
+      const consent = rows(`select consent from public.contacts where id = '${contato}'`)[0]!.consent as {
+        marketing: { declined_at?: string | null };
+      };
+      expect(consent.marketing.declined_at ?? null, "a regravação não deveria ter pegado").toBeNull();
+      expect(autorizadoParaIA(contato)).toBe(false);
+    } finally {
+      sql(`
+        drop trigger if exists t6607_consent_nao_grava on public.contacts;
+        drop function if exists public.t6607_consent_nao_grava();
+      `);
+    }
+  });
+
+  const respondiComIA = (id: string, phone: string, recusa: boolean) => {
+    const corpo = respondiPayload(id, phone, `${id}@example.com`, (p) => {
+      if (!recusa) return;
+      const respondent = p.respondent as Record<string, unknown>;
+      const rawAnswers = respondent.raw_answers as Array<Record<string, unknown>>;
+      const legaltext = rawAnswers.find(
+        (r) => (r.question as Record<string, unknown>).question_type === "legaltext",
+      )!;
+      legaltext.answer = "no";
+      (respondent.answers as Record<string, unknown>)["Autorização de contato"] = "Não aceito";
+    });
+    return { ...corpo, ...PEDE_IA };
+  };
+
+  it("Respondi com recusa: a IA não é autorizada", async () => {
+    const contato = await enviarAssinado(TOKEN_RESP_IA, respondiComIA("resp-ia-6607-a", "55 15988776621", true));
+    expect(autorizadoParaIA(contato)).toBe(false);
+  });
+
+  it("CONTROLE: Respondi com concessão autoriza como hoje", async () => {
+    const contato = await enviarAssinado(TOKEN_RESP_IA, respondiComIA("resp-ia-6607-b", "55 15988776622", false));
+    expect(autorizadoParaIA(contato)).toBe(true);
   });
 });

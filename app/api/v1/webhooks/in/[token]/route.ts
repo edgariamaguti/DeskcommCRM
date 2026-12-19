@@ -59,7 +59,11 @@ import { ipDoClienteParaInet } from "@/lib/http/ip-do-cliente";
 import { decryptWebhookSecret } from "@/lib/webhooks/secrets";
 import { cardAbertoQueACaptacaoReusa } from "@/lib/automation/captacao-reusa-card-aberto";
 import { ApiError } from "@/lib/api/types";
-import { autorizarCaptacaoParaIA, camposDaCaptacao } from "@/lib/ai/elegibilidade/formulario";
+import {
+  autorizarCaptacaoParaIA,
+  camposDaCaptacao,
+  captacaoPodeChamarAutorizacao,
+} from "@/lib/ai/elegibilidade/formulario";
 import { autorizarContatoParaIA } from "@/lib/ai/elegibilidade/autorizacao";
 import { preservarRecusaDoAtendimentoAutomatizado } from "@/lib/lgpd/recusa-registrada";
 import { kickLocalPipeline } from "@/lib/dev/kick-local-pipeline";
@@ -1682,23 +1686,31 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<NextRespons
   // elegível — autoriza o contato a ser atendido automaticamente. Só tem efeito
   // nos canais com o gate `allowlist` ligado; canal 'open' ignora a coluna.
   // Consent explicitamente NEGADO não autoriza (LGPD); `not_found` (o formulário
-  // não pergunta) autoriza — mesma régua do `consentDoEnvio` acima.
+  // não pergunta) autoriza — mesma régua do `consentDoEnvio` acima. A recusa
+  // gravada pela entrada genérica (`field_map.consent`, #6607) conta igual; o
+  // campo ausente segue sem afirmar nada.
   const consentNegado =
-    respondiMapped != null &&
-    respondiMapped.consent.detectedVia !== "not_found" &&
-    !respondiMapped.consent.granted;
+    (respondiMapped != null &&
+      respondiMapped.consent.detectedVia !== "not_found" &&
+      !respondiMapped.consent.granted) ||
+    (consentimentoDoFormulario !== null && !consentimentoDoFormulario.granted);
   if (source.authorize_ai_on_capture && contactId) {
-    const autorizou = sourceSecret !== null && await autorizarCaptacaoParaIA(admin, {
-      organizationId: source.organization_id, sourceId: source.id,
-      leadId: String(lead.id), contactId, requestId,
-    });
+    const autorizou =
+      sourceSecret !== null &&
+      captacaoPodeChamarAutorizacao(consentNegado, payload) &&
+      (await autorizarCaptacaoParaIA(admin, {
+        organizationId: source.organization_id, sourceId: source.id,
+        leadId: String(lead.id), contactId, requestId,
+      }));
     const atividadeIA = await emitLeadActivity(admin, {
       organizationId: source.organization_id, leadId: String(lead.id), contactId,
       type: "note", sourceModule: "webhook", sourceId: source.id,
       actor: { type: "webhook_source", id: source.id },
       reason: autorizou
         ? "Atendimento por IA autorizado pelo consentimento explícito deste formulário."
-        : "Este envio não concedeu nova autorização de IA. Confira o consentimento e o estado do contato antes de configurar o atendimento.",
+        : consentNegado
+          ? "Quem preencheu recusou o contato neste formulário: o atendimento por IA não foi autorizado."
+          : "Este envio não concedeu nova autorização de IA. Confira o consentimento e o estado do contato antes de configurar o atendimento.",
       payload: { webhook_source_id: source.id, request_id: requestId, ai_authorized: autorizou },
     });
     if (!atividadeIA.ok) {
